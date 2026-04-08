@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Fare Scenario Forecasting Model — สายสีแดง &amp; สีม่วง</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/recharts/2.12.7/Recharts.min.js"></script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #0f172a; color: #e2e8f0; font-family: 'Segoe UI', system-ui, sans-serif; }
+  input[type=range] { accent-color: #6366f1; }
+  input[type=number] { -moz-appearance: textfield; }
+  input[type=number]::-webkit-outer-spin-button,
+  input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useMemo } = React;
+const { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } = Recharts;
+
+const BASELINE = {
+  red: {
+    name: "สายสีแดง", color: "#DC2626",
+    prePolicyPax: 19335, yr1Pax: 29279, yr2Pax: 35426,
+    prePolicyRevenue: 203.47, yr1Revenue: 200.88, yr2Revenue: 246.64,
+    yr1Budget: 28.91, yr2Budget: 35.35,
+    get prePolicyAvgFare() { return this.prePolicyRevenue * 1e6 / (this.prePolicyPax * 365); },
+    originalFareRange: [14, 42], avgTripDist: 18,
+  },
+  purple: {
+    name: "สายสีม่วง", color: "#7C3AED",
+    prePolicyPax: 56208, yr1Pax: 66067, yr2Pax: 68295,
+    prePolicyRevenue: 455.56, yr1Revenue: 336.13, yr2Revenue: 361.64,
+    yr1Budget: 252.15, yr2Budget: 272.99,
+    get prePolicyAvgFare() { return this.prePolicyRevenue * 1e6 / (this.prePolicyPax * 365); },
+    originalFareRange: [14, 42], avgTripDist: 22,
+  }
+};
+
+const DEFAULT_ELASTICITY = -0.3;
+
+function calcElasticDemand(basePax, baseFare, newFare, elasticity) {
+  if (baseFare === 0) return basePax;
+  const pctChange = (newFare - baseFare) / baseFare;
+  return Math.round(basePax * (1 + elasticity * pctChange));
+}
+
+function fmtM(n) { return n.toFixed(2); }
+
+const SCENARIOS = [
+  { id: "flat", label: "1. Flat Rate", icon: "═" },
+  { id: "cap", label: "2. Fare Cap", icon: "⌐" },
+  { id: "tiered", label: "3. Tiered Base", icon: "▤" },
+  { id: "offpeak", label: "4. Off-Peak", icon: "◑" },
+  { id: "zonal", label: "5. Zonal Fare", icon: "◎" },
+];
+
+function Field({ label, value, onChange, min = 0, max = 100, step = 1 }) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+      <label style={{ fontSize: 12, color: "#94a3b8", fontWeight: 500 }}>{label}</label>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <input type="range" min={min} max={max} step={step} value={value}
+          onChange={e => onChange(parseFloat(e.target.value))} style={{ flex: 1 }} />
+        <input type="number" min={min} max={max} step={step} value={value}
+          onChange={e => onChange(parseFloat(e.target.value) || 0)}
+          style={{ width: 64, padding: "4px 6px", borderRadius: 6, border: "1px solid #334155",
+            background: "#1e293b", color: "#e2e8f0", fontSize: 13, textAlign: "center" }} />
+      </div>
+    </div>
+  );
+}
+
+function FlatInputs({ params, setParams }) {
+  return (<div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+    <Field label="ราคาตั๋ว Flat Rate (บาท)" value={params.flatFare} onChange={v => setParams({ ...params, flatFare: v })} min={0} max={100} />
+    <Field label="Price Elasticity" value={params.elasticity} onChange={v => setParams({ ...params, elasticity: v })} min={-1} max={0} step={0.05} />
+  </div>);
+}
+function CapInputs({ params, setParams }) {
+  return (<div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 16 }}>
+    <Field label="ค่าเริ่มต้น (บาท)" value={params.baseFare} onChange={v => setParams({ ...params, baseFare: v })} min={0} max={60} />
+    <Field label="ค่าเพิ่มต่อสถานี (บาท)" value={params.perStation} onChange={v => setParams({ ...params, perStation: v })} min={0} max={10} step={0.5} />
+    <Field label="Fare Cap สูงสุด (บาท)" value={params.cap} onChange={v => setParams({ ...params, cap: v })} min={10} max={100} />
+    <Field label="สถานีเฉลี่ย/เที่ยว" value={params.avgStations} onChange={v => setParams({ ...params, avgStations: v })} min={1} max={30} />
+    <Field label="Price Elasticity" value={params.elasticity} onChange={v => setParams({ ...params, elasticity: v })} min={-1} max={0} step={0.05} />
+  </div>);
+}
+function TieredInputs({ params, setParams }) {
+  return (<div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 16 }}>
+    <Field label="ราคาสายหลัก (บาท)" value={params.mainFare} onChange={v => setParams({ ...params, mainFare: v })} min={0} max={80} />
+    <Field label="ราคาสายรอง (บาท)" value={params.feederFare} onChange={v => setParams({ ...params, feederFare: v })} min={0} max={60} />
+    <Field label="% ผู้โดยสารใช้สายหลัก" value={params.mainPct} onChange={v => setParams({ ...params, mainPct: v })} min={0} max={100} />
+    <Field label="Price Elasticity" value={params.elasticity} onChange={v => setParams({ ...params, elasticity: v })} min={-1} max={0} step={0.05} />
+  </div>);
+}
+function OffPeakInputs({ params, setParams }) {
+  return (<div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 16 }}>
+    <Field label="ราคา Peak (บาท)" value={params.peakFare} onChange={v => setParams({ ...params, peakFare: v })} min={0} max={80} />
+    <Field label="ราคา Off-Peak (บาท)" value={params.offPeakFare} onChange={v => setParams({ ...params, offPeakFare: v })} min={0} max={60} />
+    <Field label="% เที่ยว Peak" value={params.peakPct} onChange={v => setParams({ ...params, peakPct: v })} min={0} max={100} />
+    <Field label="Off-peak boost" value={params.offPeakBoost} onChange={v => setParams({ ...params, offPeakBoost: v })} min={0} max={0.5} step={0.05} />
+    <Field label="Price Elasticity" value={params.elasticity} onChange={v => setParams({ ...params, elasticity: v })} min={-1} max={0} step={0.05} />
+  </div>);
+}
+function ZonalInputs({ params, setParams }) {
+  return (<div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 16 }}>
+    <Field label="ราคาโซนชานเมือง (บาท)" value={params.suburbanFare} onChange={v => setParams({ ...params, suburbanFare: v })} min={0} max={60} />
+    <Field label="ราคาโซนเมือง (บาท)" value={params.urbanFare} onChange={v => setParams({ ...params, urbanFare: v })} min={0} max={80} />
+    <Field label="ราคาโซน CBD (บาท)" value={params.cbdFare} onChange={v => setParams({ ...params, cbdFare: v })} min={0} max={100} />
+    <Field label="% เที่ยวเข้า CBD" value={params.cbdPct} onChange={v => setParams({ ...params, cbdPct: v })} min={0} max={100} />
+    <Field label="% เที่ยวในเมือง" value={params.urbanPct} onChange={v => setParams({ ...params, urbanPct: v })} min={0} max={100} />
+    <Field label="Price Elasticity" value={params.elasticity} onChange={v => setParams({ ...params, elasticity: v })} min={-1} max={0} step={0.05} />
+  </div>);
+}
+
+function forecast(scenario, params, line) {
+  const b = BASELINE[line];
+  const basePax = b.yr2Pax;
+  const currentFare20 = 20;
+  const el = params.elasticity || DEFAULT_ELASTICITY;
+  const operatingCost = b.yr2Revenue + b.yr2Budget;
+  let effectiveFare, forecastPax, forecastRevenue, subsidy;
+
+  switch (scenario) {
+    case "flat":
+      effectiveFare = params.flatFare;
+      forecastPax = calcElasticDemand(basePax, currentFare20, effectiveFare, el);
+      forecastRevenue = (forecastPax * 365 * effectiveFare) / 1e6;
+      subsidy = Math.max(0, operatingCost - forecastRevenue);
+      break;
+    case "cap":
+      effectiveFare = Math.min(params.baseFare + params.perStation * params.avgStations, params.cap);
+      forecastPax = calcElasticDemand(basePax, currentFare20, effectiveFare, el);
+      forecastRevenue = (forecastPax * 365 * effectiveFare) / 1e6;
+      subsidy = Math.max(0, operatingCost - forecastRevenue);
+      break;
+    case "tiered":
+      effectiveFare = params.mainFare * (params.mainPct/100) + params.feederFare * (1-params.mainPct/100);
+      forecastPax = calcElasticDemand(basePax, currentFare20, effectiveFare, el);
+      forecastRevenue = (forecastPax * 365 * effectiveFare) / 1e6;
+      subsidy = Math.max(0, operatingCost - forecastRevenue);
+      break;
+    case "offpeak":
+      effectiveFare = params.peakFare * (params.peakPct/100) + params.offPeakFare * (1-params.peakPct/100);
+      forecastPax = calcElasticDemand(basePax, currentFare20, effectiveFare, el - params.offPeakBoost);
+      forecastRevenue = (forecastPax * 365 * effectiveFare) / 1e6;
+      subsidy = Math.max(0, operatingCost - forecastRevenue);
+      break;
+    case "zonal":
+      const cbdP = params.cbdPct/100, urbP = params.urbanPct/100, subP = Math.max(0, 1-cbdP-urbP);
+      effectiveFare = params.cbdFare*cbdP + params.urbanFare*urbP + params.suburbanFare*subP;
+      forecastPax = calcElasticDemand(basePax, currentFare20, effectiveFare, el);
+      forecastRevenue = (forecastPax * 365 * effectiveFare) / 1e6;
+      subsidy = Math.max(0, operatingCost - forecastRevenue);
+      break;
+    default:
+      effectiveFare = 20; forecastPax = basePax;
+      forecastRevenue = b.yr2Revenue; subsidy = b.yr2Budget;
+  }
+  return {
+    effectiveFare: effectiveFare.toFixed(2), forecastPax, forecastPaxDay: forecastPax,
+    forecastRevenue, subsidy, operatingCost,
+    paxChange: ((forecastPax - basePax) / basePax * 100).toFixed(1),
+    revenueChange: ((forecastRevenue - b.yr2Revenue) / b.yr2Revenue * 100).toFixed(1),
+    subsidyChange: ((subsidy - b.yr2Budget) / b.yr2Budget * 100).toFixed(1),
+  };
+}
+
+function ResultCard({ label, value, unit, change, color }) {
+  const ch = parseFloat(change);
+  const arrow = ch > 0 ? "▲" : ch < 0 ? "▼" : "─";
+  const isSubsidy = label.includes("งบ") || label.includes("ชดเชย");
+  const chColor = isSubsidy ? (ch > 0 ? "#f87171" : ch < 0 ? "#4ade80" : "#94a3b8")
+    : (ch > 0 ? "#4ade80" : ch < 0 ? "#f87171" : "#94a3b8");
+  return (
+    <div style={{ background: "#1e293b", borderRadius: 12, padding: "16px 20px",
+      borderLeft: `4px solid ${color}`, minWidth: 160 }}>
+      <div style={{ fontSize: 11, color: "#94a3b8", marginBottom: 4, textTransform: "uppercase", letterSpacing: 1 }}>{label}</div>
+      <div style={{ fontSize: 24, fontWeight: 700, color: "#f1f5f9", fontFamily: "monospace" }}>
+        {value} <span style={{ fontSize: 12, fontWeight: 400, color: "#64748b" }}>{unit}</span>
+      </div>
+      <div style={{ fontSize: 12, color: chColor, marginTop: 4 }}>
+        {arrow} {Math.abs(ch).toFixed(1)}% vs ปีที่ 2
+      </div>
+    </div>
+  );
+}
+
+function App() {
+  const [scenario, setScenario] = useState("flat");
+  const [line, setLine] = useState("red");
+  const [flatP, setFlatP] = useState({ flatFare: 20, elasticity: -0.3 });
+  const [capP, setCapP] = useState({ baseFare: 14, perStation: 2, cap: 42, avgStations: 8, elasticity: -0.3 });
+  const [tieredP, setTieredP] = useState({ mainFare: 40, feederFare: 20, mainPct: 70, elasticity: -0.3 });
+  const [offP, setOffP] = useState({ peakFare: 35, offPeakFare: 15, peakPct: 60, offPeakBoost: 0.1, elasticity: -0.3 });
+  const [zonalP, setZonalP] = useState({ suburbanFare: 15, urbanFare: 30, cbdFare: 45, cbdPct: 30, urbanPct: 45, elasticity: -0.3 });
+
+  const paramMap = { flat: [flatP, setFlatP], cap: [capP, setCapP], tiered: [tieredP, setTieredP], offpeak: [offP, setOffP], zonal: [zonalP, setZonalP] };
+  const InputMap = { flat: FlatInputs, cap: CapInputs, tiered: TieredInputs, offpeak: OffPeakInputs, zonal: ZonalInputs };
+  const [params, setParams] = paramMap[scenario];
+  const InputComponent = InputMap[scenario];
+  const result = useMemo(() => forecast(scenario, params, line), [scenario, params, line]);
+
+  const comparison = useMemo(() => {
+    return SCENARIOS.map(s => {
+      const p = paramMap[s.id][0];
+      const r = forecast(s.id, p, line);
+      return { name: s.label.split(". ")[1], pax: r.forecastPaxDay, revenue: r.forecastRevenue, subsidy: r.subsidy };
+    });
+  }, [scenario, params, line, flatP, capP, tieredP, offP, zonalP]);
+
+  const b = BASELINE[line];
+
+  return (
+    <div style={{ minHeight: "100vh", background: "#0f172a", color: "#e2e8f0", padding: 0 }}>
+      <div style={{ background: "linear-gradient(135deg, #1e293b, #0f172a)", padding: "28px 24px 20px", borderBottom: "1px solid #1e293b" }}>
+        <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700 }}>🚆 Fare Scenario Forecasting Model</h1>
+        <p style={{ margin: "4px 0 0", fontSize: 13, color: "#64748b" }}>พยากรณ์ผู้โดยสาร รายได้ และภาระงบประมาณ — สายสีแดง & สีม่วง</p>
+      </div>
+      <div style={{ padding: "20px 24px", maxWidth: 1100, margin: "0 auto" }}>
+        {/* Line selector */}
+        <div style={{ display: "flex", gap: 8, marginBottom: 20, flexWrap: "wrap", alignItems: "center" }}>
+          {["red", "purple"].map(l => (
+            <button key={l} onClick={() => setLine(l)} style={{
+              padding: "8px 24px", borderRadius: 8, border: "none", cursor: "pointer",
+              fontWeight: 600, fontSize: 14, background: line === l ? BASELINE[l].color : "#1e293b",
+              color: line === l ? "#fff" : "#94a3b8" }}>{BASELINE[l].name}</button>
+          ))}
+          <div style={{ flex: 1 }} />
+          <div style={{ fontSize: 11, color: "#475569", textAlign: "right", lineHeight: 1.4 }}>
+            Baseline ปีที่ 2: {b.yr2Pax.toLocaleString()} คน/วัน | {fmtM(b.yr2Revenue)} ล้านบาท | ชดเชย {fmtM(b.yr2Budget)} ล้านบาท
+          </div>
+        </div>
+
+        {/* Scenario tabs */}
+        <div style={{ display: "flex", gap: 4, marginBottom: 16, overflowX: "auto", paddingBottom: 4 }}>
+          {SCENARIOS.map(s => (
+            <button key={s.id} onClick={() => setScenario(s.id)} style={{
+              padding: "10px 14px", borderRadius: 8, border: "none", cursor: "pointer",
+              fontSize: 12, fontWeight: 600, whiteSpace: "nowrap",
+              background: scenario === s.id ? "#334155" : "transparent",
+              color: scenario === s.id ? "#e2e8f0" : "#64748b",
+              borderBottom: scenario === s.id ? "2px solid #6366f1" : "2px solid transparent"
+            }}>{s.icon} {s.label}</button>
+          ))}
+        </div>
+
+        {/* Inputs */}
+        <div style={{ background: "#1e293b", borderRadius: 12, padding: 20, marginBottom: 20, border: "1px solid #334155" }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: "#94a3b8", marginBottom: 12 }}>
+            ⚙️ ตั้งค่าเงื่อนไข — {SCENARIOS.find(s => s.id === scenario).label}
+          </div>
+          <InputComponent params={params} setParams={setParams} />
+        </div>
+
+        {/* Results */}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12, marginBottom: 24 }}>
+          <ResultCard label="ค่าโดยสารเฉลี่ย" value={result.effectiveFare} unit="บาท/เที่ยว" change={((result.effectiveFare - 20) / 20 * 100).toFixed(1)} color="#6366f1" />
+          <ResultCard label="ผู้โดยสาร/วัน" value={result.forecastPaxDay.toLocaleString()} unit="คน" change={result.paxChange} color={BASELINE[line].color} />
+          <ResultCard label="รายได้รวม/ปี" value={fmtM(result.forecastRevenue)} unit="ล้านบาท" change={result.revenueChange} color="#22d3ee" />
+          <ResultCard label="งบชดเชย/ปี" value={fmtM(result.subsidy)} unit="ล้านบาท" change={result.subsidyChange} color="#f59e0b" />
+        </div>
+
+        {/* Charts */}
+        <div style={{ background: "#1e293b", borderRadius: 12, padding: 20, border: "1px solid #334155" }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: "#94a3b8", marginBottom: 16 }}>
+            📊 เปรียบเทียบ 5 Scenarios — {BASELINE[line].name}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
+            <div>
+              <div style={{ fontSize: 11, color: "#64748b", marginBottom: 8, textAlign: "center" }}>รายได้ vs งบชดเชย (ล้านบาท/ปี)</div>
+              <ResponsiveContainer width="100%" height={220}>
+                <BarChart data={comparison} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
+                  <XAxis dataKey="name" tick={{ fontSize: 10, fill: "#94a3b8" }} />
+                  <YAxis tick={{ fontSize: 10, fill: "#94a3b8" }} />
+                  <Tooltip contentStyle={{ background: "#1e293b", border: "1px solid #334155", borderRadius: 8, fontSize: 12 }} labelStyle={{ color: "#e2e8f0" }} />
+                  <Bar dataKey="revenue" name="รายได้" fill="#22d3ee" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="subsidy" name="งบชดเชย" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                  <Legend wrapperStyle={{ fontSize: 11 }} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+            <div>
+              <div style={{ fontSize: 11, color: "#64748b", marginBottom: 8, textAlign: "center" }}>ผู้โดยสาร (คน/วัน)</div>
+              <ResponsiveContainer width="100%" height={220}>
+                <BarChart data={comparison} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
+                  <XAxis dataKey="name" tick={{ fontSize: 10, fill: "#94a3b8" }} />
+                  <YAxis tick={{ fontSize: 10, fill: "#94a3b8" }} />
+                  <Tooltip contentStyle={{ background: "#1e293b", border: "1px solid #334155", borderRadius: 8, fontSize: 12 }} labelStyle={{ color: "#e2e8f0" }} />
+                  <Bar dataKey="pax" name="ผู้โดยสาร/วัน" fill={BASELINE[line].color} radius={[4, 4, 0, 0]} />
+                  <Legend wrapperStyle={{ fontSize: 11 }} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        </div>
+
+        {/* Methodology */}
+        <div style={{ marginTop: 20, padding: 16, background: "#1e293b", borderRadius: 10, border: "1px solid #334155", fontSize: 11, color: "#64748b", lineHeight: 1.6 }}>
+          <strong style={{ color: "#94a3b8" }}>📐 Model Assumptions:</strong><br/>
+          • Demand model: Constant price elasticity — ΔQ/Q = ε × (ΔP/P) จาก baseline ปีที่ 2 (20 บาท)<br/>
+          • Operating cost proxy = รายได้ปีที่ 2 + งบชดเชยปีที่ 2 ({fmtM(b.yr2Revenue + b.yr2Budget)} ล้านบาท)<br/>
+          • งบชดเชย = max(0, Operating Cost − Forecast Revenue)<br/>
+          • Elasticity default = −0.3 (urban rail demand, international average)<br/>
+          • ข้อมูล ครม. มีมติ 16 ต.ค. 2566 — ปีที่ 2 ยังเป็นตัวเลขเบื้องต้น
+        </div>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
